@@ -1,18 +1,16 @@
 // @flow
 
-import fs from "fs";
-import path from "path";
 import buildDebug from "debug";
 import cloneDeep from "lodash/cloneDeep";
 import type { Handler } from "gensync";
 import * as t from "@babel/types";
 import type { PluginPasses } from "../config";
 import convertSourceMap, { typeof Converter } from "convert-source-map";
+import readInputSourceMapFile from "./read-input-source-map-file";
 import File from "./file/file";
 import parser from "../parser";
 
 const debug = buildDebug("babel:transform:file");
-const LARGE_INPUT_SOURCEMAP_THRESHOLD = 1_000_000;
 
 export type NormalizedFile = {
   code: string,
@@ -67,17 +65,14 @@ export default function* normalizeFile(
       if (typeof options.filename === "string" && lastComment) {
         try {
           // when `lastComment` is non-null, EXTERNAL_SOURCEMAP_REGEX must have matches
-          const match: [string, string] = (EXTERNAL_SOURCEMAP_REGEX.exec(
+          const inputMapURL: string = (EXTERNAL_SOURCEMAP_REGEX.exec(
             lastComment,
-          ): any);
-          const inputMapContent: Buffer = fs.readFileSync(
-            path.resolve(path.dirname(options.filename), match[1]),
+          ): any)[1];
+          inputMap = readInputSourceMapFile(
+            options.filename,
+            options.root,
+            inputMapURL,
           );
-          if (inputMapContent.length > LARGE_INPUT_SOURCEMAP_THRESHOLD) {
-            debug("skip merging input map > 1 MB");
-          } else {
-            inputMap = convertSourceMap.fromJSON(inputMapContent);
-          }
         } catch (err) {
           debug("discarding unknown file input sourcemap", err);
         }

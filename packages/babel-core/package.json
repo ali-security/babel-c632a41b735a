@@ -39,8 +39,10 @@
   "browser": {
     "./lib/config/files/index.js": "./lib/config/files/index-browser.js",
     "./lib/transform-file.js": "./lib/transform-file-browser.js",
+    "./lib/transformation/read-input-source-map-file.js": "./lib/transformation/read-input-source-map-file-browser.js",
     "./src/config/files/index.js": "./src/config/files/index-browser.js",
-    "./src/transform-file.js": "./src/transform-file-browser.js"
+    "./src/transform-file.js": "./src/transform-file-browser.js",
+    "./src/transformation/read-input-source-map-file.js": "./src/transformation/read-input-source-map-file-browser.js"
   },
   "dependencies": {
     "@babel/code-frame": "workspace:^7.10.4",
