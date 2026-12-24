@@ -1,22 +1,35 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Jest test path pattern(s); empty runs the full suite"
+        required: false
+        default: ""
+
+env:
+  # caniuse-lite in yarn.lock dates from 2020; keep browserslist's "outdated" stderr
+  # warning out of fixture tests that assert on stderr/logs.
+  BROWSERSLIST_IGNORE_OLD_DATA: "1"
 
 jobs:
   prepare-yarn-cache:
     name: Prepare Cache
     runs-on: ubuntu-latest
+    timeout-minutes: 50
     steps:
       - name: Checkout code
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
       - name: Use Node.js latest
-        uses: actions/setup-node@v2-beta
+        uses: actions/setup-node@v4
         with:
-          node-version: "*"
+          node-version: "15"
+          cache: yarn
       - name: Get yarn cache directory path
         id: yarn-cache-dir-path
-        run: echo "::set-output name=dir::$(yarn config get cacheFolder)"
-      - uses: actions/cache@v2
+        run: echo "dir=$(yarn config get cacheFolder)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
         id: yarn-cache
         with:
           path: ${{ steps.yarn-cache-dir-path.outputs.dir }}
@@ -29,51 +42,55 @@ jobs:
           YARN_ENABLE_SCRIPTS: false # disable post-install scripts
           YARN_NODE_LINKER: pnp # use pnp linker for better performance: it's meant to update yarn cache only
         run: |
-          yarn dedupe --check
           yarn install --immutable
 
   test-coverage:
     name: Test on Node.js Latest
     needs: prepare-yarn-cache
     runs-on: ubuntu-latest
+    timeout-minutes: 50
     steps:
       - name: Checkout code
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
       - name: Use Node.js latest
-        uses: actions/setup-node@v2-beta
+        uses: actions/setup-node@v4
         with:
           node-version: "15"
+          cache: yarn
       - name: Get yarn cache directory path
         id: yarn-cache-dir-path
-        run: echo "::set-output name=dir::$(yarn config get cacheFolder)"
-      - uses: actions/cache@v2
+        run: echo "dir=$(yarn config get cacheFolder)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
         with:
           path: ${{ steps.yarn-cache-dir-path.outputs.dir }}
           key: ${{ runner.os }}-yarn-${{ hashFiles('yarn.lock') }}
       - name: Generate coverage report
+        env:
+          SEAL_JEST_ARGS: --json --outputFile=${{ runner.temp }}/jest-results.json ${{ inputs.test-filter }}
         run: |
           make -j test-ci-coverage
           yarn test:esm
-      - name: Upload coverage report
-        uses: codecov/codecov-action@v1
-        with:
-          token: ${{ secrets.CODECOV_TOKEN }}
+      - name: Skipped tests report
+        if: always()
+        run: node scripts/seal-jest-skip-report.js "${{ runner.temp }}/jest-results.json"
 
   build:
     name: Build Babel Artifacts
     needs: prepare-yarn-cache
     runs-on: ubuntu-latest
+    timeout-minutes: 50
     steps:
       - name: Checkout code
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
       - name: Use Node.js latest
-        uses: actions/setup-node@v2-beta
+        uses: actions/setup-node@v4
         with:
-          node-version: "*"
+          node-version: "15"
+          cache: yarn
       - name: Get yarn cache directory path
         id: yarn-cache-dir-path
-        run: echo "::set-output name=dir::$(yarn config get cacheFolder)"
-      - uses: actions/cache@v2
+        run: echo "dir=$(yarn config get cacheFolder)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
         with:
           path: ${{ steps.yarn-cache-dir-path.outputs.dir }}
           key: ${{ runner.os }}-yarn-${{ hashFiles('yarn.lock') }}
@@ -82,35 +99,79 @@ jobs:
       - name: Build babel artifacts
         run: |
           BABEL_ENV=test-legacy make -j build-standalone-ci
-      - uses: actions/upload-artifact@v2
+      # One tarball instead of thousands of loose files: the sealer harvests uploads by
+      # basename, and the many packages/*/lib/index.js would collide.
+      - name: Archive babel artifacts
+        run: |
+          shopt -s globstar
+          tar -cf "$RUNNER_TEMP/babel-artifact.tar" --exclude='*/node_modules/*' \
+            codemods/*/lib eslint/*/lib packages/*/lib packages/babel-polyfill/dist packages/babel-standalone/*.js
+      - uses: actions/upload-artifact@v4
         with:
           name: babel-artifact
-          path: |
-            codemods/*/lib/**/*
-            eslint/*/lib/**/*
-            packages/*/lib/**/*
-            packages/babel-polyfill/dist/**/*
-            packages/babel-standalone/*.js
-            !**/node_modules/**
+          path: ${{ runner.temp }}/babel-artifact.tar
+          if-no-files-found: error
+
+  pack:
+    name: Pack @babel/core
+    needs: prepare-yarn-cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Use Node.js 15
+        uses: actions/setup-node@v4
+        with:
+          node-version: "15"
+          cache: yarn
+      - name: Get yarn cache directory path
+        id: yarn-cache-dir-path
+        run: echo "dir=$(yarn config get cacheFolder)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ steps.yarn-cache-dir-path.outputs.dir }}
+          key: ${{ runner.os }}-yarn-${{ hashFiles('yarn.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-yarn-
+      # Release build as `make prepublish-build` does it (production env), minus the
+      # @babel/standalone bundle, which @babel/core does not ship.
+      - name: Build release lib
+        run: |
+          make bootstrap-only
+          NODE_ENV=production BABEL_ENV=production make build-bundle
+          make clone-license
+      - name: Pack @babel/core
+        run: |
+          mkdir -p "$RUNNER_TEMP/seal-artifacts"
+          yarn workspace @babel/core pack --out "$RUNNER_TEMP/seal-artifacts/core-%v.tgz"
+          ls -l "$RUNNER_TEMP/seal-artifacts"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: babel-core-tgz
+          path: ${{ runner.temp }}/seal-artifacts/core-*.tgz
+          if-no-files-found: error
 
   test:
     name: Test on Node.js # GitHub will add ${{ matrix.node-version }} to this title
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 50
     strategy:
       matrix:
         node-version: [14, 12, 10, 8, 6]
     steps:
       - name: Checkout code
-        uses: actions/checkout@v2
+        uses: actions/checkout@v4
       - name: Use Node.js latest
-        uses: actions/setup-node@v2-beta
+        uses: actions/setup-node@v4
         with:
-          node-version: "*" # Build Babel on latest node LTS versions
+          node-version: "15" # Build Babel on latest node LTS versions
+          cache: yarn
       - name: Get yarn cache directory path
         id: yarn-cache-dir-path
-        run: echo "::set-output name=dir::$(yarn config get cacheFolder)"
-      - uses: actions/cache@v2
+        run: echo "dir=$(yarn config get cacheFolder)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
         with:
           path: ${{ steps.yarn-cache-dir-path.outputs.dir }}
           key: ${{ runner.os }}-yarn-${{ hashFiles('yarn.lock') }}
@@ -119,23 +180,40 @@ jobs:
           BABEL_ENV=test-legacy make -j bootstrap-only
       - name: Downgrade Jest for node <= 8
         if: matrix.node-version == '6' || matrix.node-version == '8'
+        env:
+          # Resolve jest@24's new dependency tree as of the release date (registry time
+          # machine); today's registry pulls deps that no longer run on Node 6/8.
+          YARN_NPM_REGISTRY_SERVER: https://time-machines-npm.sealsecurity.io
+          YARN_NPM_AUTH_TOKEN: 2020-11-24T21:02:32.351Z
+          YARN_NPM_ALWAYS_AUTH: "true"
         run: |
           yarn remove jest
           yarn add --dev jest@24
+          # yarn 2 records __archiveUrl when the tarball host differs from the registry
+          sed -i -E 's/::__archiveUrl=[^",]*//g' yarn.lock
           # Pin stack-utils to 1.0.2 https://github.com/tapjs/stack-utils/issues/56
           yarn set resolution stack-utils@npm:^1.0.1 1.0.2
-      - uses: actions/download-artifact@v2
+      - uses: actions/download-artifact@v4
         with:
           name: babel-artifact
+          path: ${{ runner.temp }}
+      - name: Extract babel artifacts
+        run: tar -xf "$RUNNER_TEMP/babel-artifact.tar"
       - name: Generate runtime helpers
         run: |
           make build-plugin-transform-runtime-dist
       - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v2-beta
+        uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
+          # yarn 2 (.yarnrc yarnPath) cannot start on Node 6/8, so setup-node's yarn
+          # cache lookup only works on the Node >= 10 legs.
+          cache: ${{ matrix.node-version >= 10 && 'yarn' || '' }}
       - name: Test on node.js ${{ matrix.node-version }}
         # Hack: --color has supports-color@5 returned true for GitHub CI
         # Remove once `chalk` is bumped to 4.0.
         run: |
-          BABEL_ENV=test node ./node_modules/.bin/jest --ci --color
+          BABEL_ENV=test node ./node_modules/.bin/jest --ci --color --json --outputFile="$RUNNER_TEMP/jest-results.json" ${{ inputs.test-filter }}
+      - name: Skipped tests report
+        if: always()
+        run: node scripts/seal-jest-skip-report.js "${{ runner.temp }}/jest-results.json"

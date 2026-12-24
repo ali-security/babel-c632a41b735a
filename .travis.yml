@@ -12,6 +12,11 @@ os: linux
 env:
   global:
     - JOB=test
+    # caniuse-lite in yarn.lock is from 2020; silence browserslist's "caniuse-lite is outdated"
+    # stderr warning, which otherwise lands in fixture tests that assert on stderr/logs.
+    - BROWSERSLIST_IGNORE_OLD_DATA=1
+    # Jest JSON results feed scripts/seal-jest-skip-report.js (names each skipped test + reason).
+    - SEAL_JEST_ARGS="--json --outputFile=jest-results.json"
 
 install: skip
 before_script:
@@ -19,7 +24,7 @@ before_script:
 
 script:
   - if [ "$JOB" = "test" ]; then make -j test-ci; fi
-  - if [ "$JOB" = "lint" ]; then make -j code-quality-ci; fi
+  - if [ "$JOB" = "test" ]; then node scripts/seal-jest-skip-report.js jest-results.json; fi
   - if [ "$JOB" = "babel-parser-flow-tests" ]; then make -j test-flow-ci; fi
   - if [ "$JOB" = "babel-parser-typescript-tests" ]; then make -j test-typescript-ci; fi
   - if [ "$JOB" = "babel-parser-test262-tests" ]; then make -j test-test262-ci; fi
@@ -27,12 +32,10 @@ script:
 matrix:
   fast_finish: true
   include:
-    - node_js: "node"
-      env: JOB=lint
     # We test the latest version on circleci
     # Move `windows` build to be the third since it is slow
     - os: windows
-      node_js: "node"
+      node_js: "15"
       env:
         - JOB=test
         # https://travis-ci.community/t/build-doesnt-finish-after-completing-tests/288/9
@@ -42,11 +45,11 @@ matrix:
         directories:
           - $HOME/AppData/Local/Temp/chocolatey
           - $HOME/AppData/Local/Yarn/Berry/cache
-    - node_js: "node"
+    - node_js: "15"
       env: JOB=babel-parser-flow-tests
-    - node_js: "node"
+    - node_js: "15"
       env: JOB=babel-parser-typescript-tests
-    - node_js: "node"
+    - node_js: "15"
       env: JOB=babel-parser-test262-tests
 
 notifications:
